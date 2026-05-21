@@ -1,4 +1,14 @@
 const CONTENT_KEY = 'content (json ) ';
+const STRUCTURED_CONTENT_KEYS = [
+  'topic',
+  'linkedin_post',
+  'facebook_post',
+  'instagram_caption',
+  'reddit_post',
+  'gmb_post',
+  'wordpress_body',
+  'image_prompts'
+];
 
 function parseIncomingPayload(payload) {
   let normalizedPayload = payload;
@@ -20,11 +30,14 @@ function parseIncomingPayload(payload) {
     envelope.content_json ??
     envelope.json;
 
-  if (!rawContent) {
-    throw new Error(`Webhook payload is missing the content field. Expected "${CONTENT_KEY}" or "content".`);
+  const looksStructured = STRUCTURED_CONTENT_KEYS.some((key) => Object.prototype.hasOwnProperty.call(envelope, key));
+  if (!rawContent && !looksStructured) {
+    throw new Error(`Webhook payload is missing recognizable content. Send direct JSON with "topic"/post fields, or use "${CONTENT_KEY}".`);
   }
 
-  const extracted = typeof rawContent === 'string' ? JSON.parse(rawContent) : rawContent;
+  const extracted = rawContent
+    ? (typeof rawContent === 'string' ? JSON.parse(rawContent) : rawContent)
+    : envelope;
   if (!extracted || typeof extracted !== 'object') {
     throw new Error('Parsed webhook content must be a JSON object.');
   }
