@@ -1,3 +1,3 @@
-const app = require('../server/index');
+const { createApp } = require('../server/app');
 
-module.exports = app;
+module.exports = createApp();
