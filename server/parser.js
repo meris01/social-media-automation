@@ -1,14 +1,33 @@
 const CONTENT_KEY = 'content (json ) ';
 
 function parseIncomingPayload(payload) {
-  if (!Array.isArray(payload) || !payload[0] || typeof payload[0] !== 'object') {
-    throw new Error('Webhook payload must be an array with a content object at index 0.');
+  let normalizedPayload = payload;
+  if (typeof normalizedPayload === 'string') {
+    normalizedPayload = JSON.parse(normalizedPayload);
   }
-  const rawContent = payload[0][CONTENT_KEY] ?? payload[0].content ?? payload[0].content_json;
-  if (typeof rawContent !== 'string') {
-    throw new Error(`Webhook payload is missing the string field "${CONTENT_KEY}".`);
+  if (normalizedPayload?.body) normalizedPayload = normalizedPayload.body;
+
+  const envelope = Array.isArray(normalizedPayload) ? normalizedPayload[0] : normalizedPayload;
+  if (!envelope || typeof envelope !== 'object') {
+    throw new Error('Webhook payload must contain a content object.');
   }
-  const extracted = JSON.parse(rawContent);
+
+  const rawContent =
+    envelope[CONTENT_KEY] ??
+    envelope['content (json )'] ??
+    envelope['content (json)'] ??
+    envelope.content ??
+    envelope.content_json ??
+    envelope.json;
+
+  if (!rawContent) {
+    throw new Error(`Webhook payload is missing the content field. Expected "${CONTENT_KEY}" or "content".`);
+  }
+
+  const extracted = typeof rawContent === 'string' ? JSON.parse(rawContent) : rawContent;
+  if (!extracted || typeof extracted !== 'object') {
+    throw new Error('Parsed webhook content must be a JSON object.');
+  }
   const prompts = Array.isArray(extracted.image_prompts)
     ? extracted.image_prompts
     : typeof extracted.image_prompts === 'string'
