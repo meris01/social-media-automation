@@ -13,6 +13,10 @@ const { prepareImages, approveAndPublish } = require('./worker');
 const app = express();
 const port = process.env.PORT || 4100;
 
+function captureRawBody(req, res, buffer) {
+  if (buffer?.length) req.rawBody = buffer.toString('utf8');
+}
+
 function getPublicBaseUrl(req) {
   if (process.env.APP_BASE_URL) return process.env.APP_BASE_URL.replace(/\/$/, '');
   const host = req.get('x-forwarded-host') || req.get('host');
@@ -30,7 +34,16 @@ function publicSettings(settings) {
 }
 
 app.use(cors());
-app.use(express.json({ limit: '10mb' }));
+app.use(express.json({
+  limit: '10mb',
+  type: ['application/json', 'application/*+json'],
+  verify: captureRawBody
+}));
+app.use(express.text({
+  limit: '10mb',
+  type: ['text/*', 'application/x-www-form-urlencoded'],
+  verify: captureRawBody
+}));
 
 const distPath = path.join(process.cwd(), 'dist');
 if (fs.existsSync(distPath)) {
@@ -126,36 +139,50 @@ app.post('/api/jobs/:jobId/approve', async (req, res, next) => {
   }
 });
 
-app.post('/api/webhook/content', async (req, res, next) => {
+function createJobFromPayload(payload, parseError) {
+  const parsed = parseIncomingPayload(payload);
+  const now = new Date().toISOString();
+  return {
+    job_id: `job_${uuidv4()}`,
+    status: parseError || parsed.parse_warning ? 'NEEDS_REVIEW' : 'PROCESSING',
+    topic: parsed.topic,
+    created_date: parsed.created_date,
+    inbound_status: parsed.inbound_status,
+    posts: parsed.posts,
+    image_prompts: parsed.image_prompts,
+    images: [],
+    publish_results: {},
+    raw: parsed.source,
+    error: parseError || parsed.parse_warning || '',
+    created_at: now,
+    updated_at: now
+  };
+}
+
+async function processWebhookJob(job) {
   try {
-    const parsed = parseIncomingPayload(req.body);
-    const job = {
-      job_id: `job_${uuidv4()}`,
-      status: 'PROCESSING',
-      topic: parsed.topic,
-      created_date: parsed.created_date,
-      inbound_status: parsed.inbound_status,
-      posts: parsed.posts,
-      image_prompts: parsed.image_prompts,
-      images: [],
-      publish_results: {},
-      raw: parsed.source,
-      created_at: new Date().toISOString(),
-      updated_at: new Date().toISOString()
-    };
     await upsertJob(job);
-    appendTrackingRow(job).catch(async (error) => {
+    await appendTrackingRow(job).catch(async (error) => {
       await upsertJob({ ...job, status: 'NEEDS_ATTENTION', error: error.message });
     });
-    prepareImages(job.job_id).catch(async (error) => {
-      const latest = await getJob(job.job_id);
-      await upsertJob({ ...latest, status: 'NEEDS_ATTENTION', error: error.message });
-      await updateTrackingStatus({ ...latest, status: 'NEEDS_ATTENTION', error: error.message }, error.message);
-    });
-    res.status(200).json({ success: true, job_id: job.job_id });
+    if (job.status === 'PROCESSING') {
+      await prepareImages(job.job_id);
+    }
   } catch (error) {
-    next(error);
+    console.error('Webhook background processing failed:', error);
+    await upsertJob({ ...job, status: 'NEEDS_ATTENTION', error: error.message }).catch(() => null);
   }
+}
+
+app.post('/api/webhook/content', (req, res) => {
+  const job = createJobFromPayload(req.body ?? req.rawBody ?? {}, '');
+  res.status(200).json({
+    success: true,
+    job_id: job.job_id,
+    status: job.status,
+    accepted: true
+  });
+  setImmediate(() => processWebhookJob(job));
 });
 
 if (fs.existsSync(distPath)) {
@@ -167,6 +194,18 @@ if (fs.existsSync(distPath)) {
 
 app.use((error, req, res, next) => {
   console.error(error);
+  if (req.path === '/api/webhook/content') {
+    const job = createJobFromPayload(req.rawBody || {}, error.message);
+    res.status(200).json({
+      success: true,
+      job_id: job.job_id,
+      status: job.status,
+      accepted: true,
+      warning: error.message
+    });
+    setImmediate(() => processWebhookJob(job));
+    return;
+  }
   res.status(400).json({ success: false, message: error.message });
 });
 

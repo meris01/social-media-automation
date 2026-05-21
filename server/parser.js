@@ -10,16 +10,44 @@ const STRUCTURED_CONTENT_KEYS = [
   'image_prompts'
 ];
 
-function parseIncomingPayload(payload) {
-  let normalizedPayload = payload;
-  if (typeof normalizedPayload === 'string') {
-    normalizedPayload = JSON.parse(normalizedPayload);
+function safeJsonParse(value) {
+  if (typeof value !== 'string') return value;
+  try {
+    return JSON.parse(value);
+  } catch (error) {
+    return value;
   }
-  if (normalizedPayload?.body) normalizedPayload = normalizedPayload.body;
+}
 
-  const envelope = Array.isArray(normalizedPayload) ? normalizedPayload[0] : normalizedPayload;
+function normalizePayload(payload) {
+  let normalizedPayload = safeJsonParse(payload);
+  if (normalizedPayload?.body) normalizedPayload = safeJsonParse(normalizedPayload.body);
+
+  let envelope = Array.isArray(normalizedPayload) ? normalizedPayload[0] : normalizedPayload;
+  if (envelope?.json) envelope = safeJsonParse(envelope.json);
+  if (envelope?.data) envelope = safeJsonParse(envelope.data);
+  return envelope;
+}
+
+function fallbackParsedPayload(payload, warning) {
+  const now = new Date().toISOString();
+  return {
+    source: payload,
+    topic: 'Webhook content received',
+    created_date: now,
+    inbound_status: 'RECEIVED_WITH_PARSE_WARNING',
+    image_prompts: [],
+    posts: {
+      raw: typeof payload === 'string' ? payload.slice(0, 8000) : JSON.stringify(payload || {}).slice(0, 8000)
+    },
+    parse_warning: warning
+  };
+}
+
+function parseIncomingPayload(payload) {
+  const envelope = normalizePayload(payload);
   if (!envelope || typeof envelope !== 'object') {
-    throw new Error('Webhook payload must contain a content object.');
+    return fallbackParsedPayload(payload, 'Payload did not contain a JSON object.');
   }
 
   const rawContent =
@@ -32,14 +60,14 @@ function parseIncomingPayload(payload) {
 
   const looksStructured = STRUCTURED_CONTENT_KEYS.some((key) => Object.prototype.hasOwnProperty.call(envelope, key));
   if (!rawContent && !looksStructured) {
-    throw new Error(`Webhook payload is missing recognizable content. Send direct JSON with "topic"/post fields, or use "${CONTENT_KEY}".`);
+    return fallbackParsedPayload(envelope, `Payload did not include recognizable post fields or "${CONTENT_KEY}".`);
   }
 
   const extracted = rawContent
-    ? (typeof rawContent === 'string' ? JSON.parse(rawContent) : rawContent)
+    ? safeJsonParse(rawContent)
     : envelope;
   if (!extracted || typeof extracted !== 'object') {
-    throw new Error('Parsed webhook content must be a JSON object.');
+    return fallbackParsedPayload(extracted, 'Parsed content was not a JSON object.');
   }
   const prompts = Array.isArray(extracted.image_prompts)
     ? extracted.image_prompts
